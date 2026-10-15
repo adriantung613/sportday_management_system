@@ -1,0 +1,8 @@
+# Libraries needed to run the demo.
+# These are the versions the demo was built and tested with; newer ones will very likely work too.
+# Tkinter is not listed because it ships with Python itself (on Linux install python3-tk).
+
+fastapi==0.136.3
+uvicorn==0.48.0
+pydantic==2.13.4
+requests==2.34.2

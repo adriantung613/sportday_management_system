@@ -1,0 +1,22 @@
+# The virtual environment, if it lives inside the project
+.venv/
+venv/
+env/
+
+# Python caches
+__pycache__/
+*.py[cod]
+*$py.class
+
+# The local database and its SQLite side files. A new one is created by the
+# "Configure New Server" screen, so nothing here is needed to run the app.
+data/*.db
+data/*.db-journal
+data/*.db-wal
+data/*.db-shm
+
+# Editors and operating systems
+.idea/
+.DS_Store
+Thumbs.db
+*.log
