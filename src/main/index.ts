@@ -4,7 +4,7 @@ import { fileURLToPath } from 'node:url'
 import { createProjectDatabase, openProjectDatabase } from './project-db'
 import type { ProjectActionResult } from '../shared/project'
 
-const __dirname = dirname(fileURLToPath(import.meta.url))
+const moduleDir = dirname(fileURLToPath(import.meta.url))
 
 function createWindow(): void {
   const mainWindow = new BrowserWindow({
@@ -16,7 +16,7 @@ function createWindow(): void {
     title: 'Sportday Management System',
     backgroundColor: '#1e1e1e',
     webPreferences: {
-      preload: join(__dirname, '../preload/index.mjs'),
+      preload: join(moduleDir, '../preload/index.mjs'),
       contextIsolation: true,
       nodeIntegration: false,
       sandbox: false,
@@ -31,7 +31,7 @@ function createWindow(): void {
   if (rendererUrl) {
     void mainWindow.loadURL(rendererUrl)
   } else {
-    void mainWindow.loadFile(join(__dirname, '../renderer/index.html'))
+    void mainWindow.loadFile(join(moduleDir, '../renderer/index.html'))
   }
 }
 

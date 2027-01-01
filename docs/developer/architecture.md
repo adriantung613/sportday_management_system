@@ -35,6 +35,10 @@ Security defaults:
 - `nodeIntegration: false`
 - Content Security Policy in `src/renderer/index.html`
 
+### Linux development sandbox
+
+On Linux, Chromium refuses to start if `node_modules/electron/dist/chrome-sandbox` is not root-owned with mode 4755 (the default after `npm install`). `scripts/run-electron-vite.mjs` detects this and adds `--noSandbox` only for Linux development/preview runs. Packaged Linux builds will be configured properly in Stage 7.
+
 ### Shared contracts
 
 `src/shared/project.ts` defines:
