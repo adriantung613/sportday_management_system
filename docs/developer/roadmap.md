@@ -13,6 +13,8 @@
 | 6 | LAN host/client, auth & web portal | Planned |
 | 7 | Admin rollback, hardening & packaging | Planned |
 
+Detailed per-stage specifications (scope, UI flows, schemas, contracts, validation, audit/rollback impact, test plans, acceptance criteria) are in [`plans/`](plans/README.md).
+
 ## Stage details
 
 ### Stage 0 — Bootstrap (complete)

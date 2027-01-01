@@ -10,7 +10,8 @@ User-facing documentation lives in [`../user/`](../user/README.md).
 |---|---|
 | [architecture.md](architecture.md) | Electron process model, IPC contract, SQLite engine, planned LAN/audit architecture |
 | [workflow.md](workflow.md) | Stage loop: confirm-first, docs-first, locked tests, checks, local commits |
-| [roadmap.md](roadmap.md) | Stage 0–7 plan and current status |
+| [roadmap.md](roadmap.md) | Stage 0–7 status summary |
+| [plans/README.md](plans/README.md) | Detailed cross-cutting plan and per-stage Stage 1–7 specifications |
 | [data-model.md](data-model.md) | Current database schema and planned tables |
 | [testing.md](testing.md) | Test structure, commands and locked-test rules |
 | [lan-auth-audit.md](lan-auth-audit.md) | Planned roles, edit password, conflict rollback, audit and single-table rollback |

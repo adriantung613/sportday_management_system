@@ -16,7 +16,7 @@ See `AGENTS.md` for the authoritative rules.
 ## Stage status
 
 - Stage 0 — complete (bootstrap)
-- Stages 1–7 — planned; see [roadmap.md](roadmap.md)
+- Stages 1–7 — planned; see [roadmap.md](roadmap.md) and detailed plans in [plans/](plans/README.md)
 
 ## Test locking
 
