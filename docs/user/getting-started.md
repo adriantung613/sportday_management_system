@@ -17,7 +17,7 @@ Packaged Windows, macOS, and Linux installers will be added in a later stage.
 2. Click **Create Project**.
 3. Choose where to save the `.sportday` file.
 
-A project is a single standalone SQLite database file. It contains the project settings, students, events, entries, results, and change history for one competition.
+A project is a single standalone SQLite database file. In this Stage 0 preview it currently stores only the project name, creation time, app marker, and schema version. Project settings, students, events, entries, results, and change history will be added in later stages.
 
 ## Opening a project
 

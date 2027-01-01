@@ -56,9 +56,26 @@ archive/                   archived old implementation
   - are ordered SQL/TypeScript migrations stored in `src/main/migrations/`
   - run inside one transaction with `PRAGMA foreign_keys = ON`
   - update `schema_migrations` and `PRAGMA user_version`
-  - are tested against a fresh database and against a copy of the previous schema version.
+  - are tested against a fresh database and against a copy of the previous schema version
+  - opening a project must enable `PRAGMA foreign_keys = ON` on that connection and verify `PRAGMA user_version` equals the latest applied `schema_migrations` version and is not newer than the app supports.
 - Before running a migration on an existing project, create a safety backup next to the project (`*.pre-vN.bak`) by default (host/local only).
 - New project creation creates the latest schema directly.
+- Project creation is atomic: build the database in a temporary file in the same directory inside a transaction, checkpoint/close, remove any stale sidecars, then rename into place; on failure delete the temp database and any `-wal`/`-shm`/`-journal` sidecars.
+
+### Fixed migration numbering
+
+| Stage | Migration version | Schema change |
+|---|---:|---|
+| 0 | 1 | `app_metadata`, `schema_migrations` |
+| 1 | 2 | setup/scoring/houses/lanes/teams/auth/audit/revision/row_versions |
+| 2 | 3 | students, team members, legacy import maps/runs |
+| 3 | 4 | events, event records, entries, entry rules |
+| 4 | 5 | programme items, heats, lane assignments, results |
+| 5 | 6 | `report_settings` persisted in project DB |
+| 6 | 7 | audit actor IP/user-agent metadata |
+| 7 | 8 | rollback columns and audit indexes |
+
+Stage-specific tests must reference these exact transitions (`v1→v2`, …, `v7→v8`).
 
 ### Database conventions
 
@@ -83,7 +100,9 @@ interface WriteEnvelope<T> {
 ```
 
 - `project_revision` is a single-row table with an integer `revision`, incremented on every committed write request.
-- Conflicting writes (Stage 6): the host validates the whole request against current row state. If **any** conflict exists, the entire transaction is rolled back and returns `{ ok: false, code: 'conflict', conflicts: [...] }`. No partial changes are applied.
+- `row_versions(table_name TEXT, row_key TEXT, version INTEGER, updated_at TEXT, PRIMARY KEY (table_name, row_key))` is maintained by the audit write wrapper for every inserted/updated/deleted row. This gives every mutable table row-level optimistic-concurrency versions without requiring `updated_at` columns on every table.
+- Conflicting writes (Stage 6): the host validates the whole request against current row state using row versions. Every change op carries `expectedVersion` (insert expects row absence). An update/delete conflicts if the row is missing or its current `row_versions.version` differs from `expectedVersion`; an insert conflicts if the key already exists. Domain constraints are validated in the same transaction.
+- `baseRevision` is informational for client freshness/refresh only — it is **not** a global write lock. Concurrent edits to different rows succeed; any conflict on any touched row rejects the whole request. The response is `{ ok: false, code: 'conflict', conflicts: [...] }` and the entire transaction is rolled back. No partial changes are applied.
 - Every committed write request writes one row in `audit_requests` and one or more rows in `audit_table_changes`:
   - `table_name`, `row_key` (JSON of primary key), `operation` (`insert` | `update` | `delete`), `before_json`, `after_json`.
 - Audit rows are written in the same transaction as the data change. A failed transaction writes no audit row.
@@ -128,6 +147,10 @@ type AppError = {
 - Import accepts a ZIP or folder containing `CAPS/SPORTSDAY/` or `CAPS/SWIMGALA/` (case-insensitive) or loose DBF files.
 - Import is transactional, previewed before commit, and reports warnings/errors per source table.
 - Legacy IDs are preserved in `legacy_*` columns/mapping tables so repeated imports and traceability are possible.
+- Import is split by stage:
+  - **Stage 2**: houses, lanes, teams/team members, students, parseable school settings; legacy map/runs tables.
+  - **Stage 3**: `SYSCODES` events, records/standards, `ENTRY` entries.
+  - **Stage 4**: `PRGMHEAT`/`PRGMFNL`/`PRGMSEMI`, `SCORETBL`/`STUD_EVENT_RESULTS`, record history (`SAVEREC`/`newrec`/`OLDRECORD`).
 
 ### Planned dependencies (introduced when the stage needs them)
 
@@ -136,12 +159,24 @@ type AppError = {
 - Stage 6: `ws` for WebSocket (or built-in HTTP + `ws`); password hashing with built-in `node:crypto` scrypt (no native dependency).
 - Stage 7: `electron-builder` for installers.
 
-### Assumptions / items to verify against legacy sample in the relevant stage
+### Resolved decisions (contract; verified against legacy fixtures where noted)
 
-- Exact semantics of legacy `Extra Score for Record EVEN` vs record-breaking bonus, and rounding of `RELAY_X`/double points — Stage 4 will verify against `SCORETBL.DBF` sample rows.
-- Exact restricted-entry rule variants (two field + one track / one field + two track) — Stage 3 will verify against `ENTRY.DBF`.
-- Legacy `SYSTEM.MEM` binary settings parsing — Stage 2 imports DBF-backed settings directly and parses known `.MEM` variables where possible with fallback manual entry.
-- Report formats/layouts — Stage 5 will capture required layouts and keep them configurable.
+- **Lane seeding**: default seed order follows entry/student number; auto-assignment assigns seeds to lanes in ascending `lanes.priority` order. Manual edits override.
+- **Starter events**: new projects start with no events. Users may explicitly load a Sportday or Swimming starter template with a preview/confirmation step; templates are fixtures tested in Stage 3.
+- **Restricted entries**: restricted slots are the up-to-3 restricted slots (max 2 field + 1 track or 1 field + 2 track); unrestricted slots are extra slots. `slot_kind` is assigned by slot placement; legacy `ENTRY_1..3` map to restricted and `ENTRY_4..8` map to unrestricted (verified against sample before locking tests).
+- **Entry restrictions**: `entry_rules.restriction_mode` is `block` or `warn`; default `block`. Warnings are always shown.
+- **Ties**: competition ranking allows tied places (e.g. `1,1,3`); duplicates are warned, not errors; verify legacy sample behavior before locking Stage 4 tests.
+- **Record bonuses**: mark better than current record → `record_bonus` only; mark equal to current record → `record_even_bonus` only; standard bonus triggers when mark meets/beats the current record row's `standard`. Verify against `SCORETBL.DBF` sample before locking Stage 4 tests.
+- **Bonus multiplier**: `bonus_multiplier` multiplies the sum of bonus components (participation + standard + record + record-even), not the position base; formula precedence documented in Stage 4.
+- **Single-day mode**: `phase` (`heats`/`semifinal`/`finals`) is independent of calendar date; both phases may share one date. Finals bonus rules depend on the programme item's phase/`is_final`, never on date comparison.
+- **Language storage**: app-level user setting (userData/localStorage), not project DB. Reports use the current UI language.
+- **Password change / sessions**: changing the edit password immediately revokes all remote editor tokens; host local session unaffected; remote tokens expire after 12h idle; unlock attempts rate-limited.
+- **Date validation**: finals date before heats date is blocked with a field error.
+- **Student identifier**: `student_no` is trimmed and case-insensitively unique; import update mode matches case-insensitively.
+- **Viewer privacy**: viewer snapshot uses a safe projection excluding `dob`, `hkid`, `student_no`, `web_allow`, and legacy IDs; only name/display class/grade/sex/house/entries/results are visible. Full student records require editor/host access.
+- **LAN transport**: HTTPS/WSS with a host-generated self-signed certificate; host displays fingerprint; desktop clients pin after confirmation; browser users accept certificate once. Passwords only over HTTPS; tokens sent in `Authorization` headers; WebSocket authenticates via initial auth message/subprotocol (never query string `?token=`).
+- **Legacy `SYSTEM.MEM`**: imported best-effort for known scalar variables with warnings; DBF-backed settings are authoritative; unparsed values remain manually editable.
+- **Report layouts**: Stage 5 persists report content customisation in `report_settings` and keeps layouts configurable.
 
 ---
 

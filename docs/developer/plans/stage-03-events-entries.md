@@ -45,12 +45,13 @@ Tabs or split layout:
 - `maxRestrictedField = 2`
 - `maxUnrestricted = 6`
 - Events flagged active + allow entry can be selected; sex/grade eligibility enforced (Open grade `O` allowed for all grades; sex `X`/mixed allowed for all if used).
+- `slot_kind`: the first 3 restricted slots save as `restricted` (governed by the caps above); the extra 6 unrestricted slots save as `unrestricted` (governed by `maxUnrestricted`). Import maps `ENTRY_1..3` to restricted and `ENTRY_4..8` to unrestricted (verified against sample before locking tests).
 - Restriction check flags:
-  - exceeding total/track/field caps (error)
+  - exceeding total/track/field caps (error in `block` mode, warning in `warn` mode)
   - duplicate event (error)
   - sex/grade mismatch (error)
   - event inactive/disallowed (error)
-  - legacy `Entry Restriction Check` flag controls whether hard caps block saving or are warnings (default block); always show warnings.
+  - `entry_rules.restriction_mode` (`block` | `warn`, default `block`) controls whether hard caps block saving or only warn; warnings are always shown.
 
 ## Data model (migration v4)
 
@@ -112,12 +113,13 @@ CREATE TABLE entry_rules (
   max_restricted_track INTEGER NOT NULL DEFAULT 2,
   max_restricted_field INTEGER NOT NULL DEFAULT 2,
   max_unrestricted INTEGER NOT NULL DEFAULT 6,
+  restriction_mode TEXT NOT NULL DEFAULT 'block' CHECK (restriction_mode IN ('block','warn')),
   updated_at TEXT NOT NULL
 ) STRICT;
 ```
 
 Default event seed sets:
-- On new project/base setup: no events by default? Legacy sample has 63. Provide a button "Load sportday starter events" / "Load swimming starter events" that inserts the standard event set (same codes/names as legacy defaults) with editable flags; not auto-inserted to avoid surprising empty projects? Plan: seed a small starter set or offer templates. Decide: new projects start empty; Setup offers optional starter templates (Sportday standard set, Swimming standard set) with preview and can be inserted.
+- New projects start with **no events**. The Events screen offers explicit "Load Sportday starter events" and "Load Swimming starter events" template actions with a preview/confirmation dialog; inserted events use the standard legacy codes/names with editable flags. Templates are stored as test fixtures.
 - Import from CAPS `SYSCODES.DBF` maps all fields; `OLDRECORD.DBF`/`newrec.DBF` add record history.
 
 ## Service / IPC contracts
@@ -134,7 +136,7 @@ Default event seed sets:
 - `OLDRECORD.DBF`: historical record rows; append as not-current history.
 - `SAVEREC.DBF`/`newrec.DBF`: archived record achievements; import as history candidates warning if unmapped.
 - `ENTRY.DBF`: CLASS/NO + ENTRY_1..8 → map to students by class+no or legacy_id; assign slot_kind by event track_field + restricted counting; validate rules and report over-limit warnings rather than blocking settings import (user resolves after).
-- Entry restrictions on import: report summary; committed entries can exceed caps only if import user explicitly confirms; default keeps imported data with warnings.
+- Entry restrictions on import: report summary; committed entries can exceed caps only if import user explicitly confirms; default keeps imported data with warnings. `slot_kind` mapping follows the resolved rule (`ENTRY_1..3` restricted, `ENTRY_4..8` unrestricted; verify against sample before locking).
 
 ## Validation rules
 - Event code unique case-insensitive; required code/name/grade/sex/track_field.
@@ -152,7 +154,7 @@ Default event seed sets:
 2. Event CRUD + validation; unique code; booleans; template insert.
 3. Record history: add/update/delete; setCurrent keeps exactly one current; legacy import mapping.
 4. Event CSV import/export round-trip including flags.
-5. Entry save per student atomic; duplicate/eligibility/restriction matrix (track/field/total, sex/grade, open grade, withdrawn).
+5. Entry save per student atomic; duplicate/eligibility/restriction matrix (track/field/total, sex/grade, open grade, withdrawn, `block` vs `warn` mode, restricted vs unrestricted slot mapping).
 6. Entry statistics counts per event/class/house.
 7. CAPS import SYSCODES/OLDRECORD/ENTRY against small committed fixtures; counts/warnings; student mapping; audit.
 8. Failed entry save / import rolls back all changes.

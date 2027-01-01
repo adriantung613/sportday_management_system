@@ -2,7 +2,7 @@
 
 ## Goal
 
-Manage students and team members with an Excel-like roster, support CSV/XLSX import/export, and import previous-year CAPS settings and optional full archive data.
+Manage students and team members with an Excel-like roster, support CSV/XLSX import/export, and import previous-year CAPS Stage 2 data (houses, lanes, teams, students, parseable school settings).
 
 ## Scope
 
@@ -11,13 +11,14 @@ Manage students and team members with an Excel-like roster, support CSV/XLSX imp
 - Team member assignment (link students to teams; preserve legacy flags)
 - CSV/XLSX import/export for students (and teams)
 - Previous-year CAPS import wizard:
-  - Settings-only import (school info where parseable, houses, lanes, events/records/standards, teams, scoring settings)
-  - Optional full archive import (students, entries, programmes, results/records)
+  - Stage 2 import scope: houses, lanes, teams/team members, students, and parseable school settings (from `SYSTEM.MEM` best-effort)
   - Dry-run preview, validation report, transactional commit
+  - Events/records/entries import belongs to Stage 3; programmes/results/record-history import belongs to Stage 4 (same import framework, extended per stage)
 - Migration v3 (students + team members + legacy mapping)
 
 ### Out of scope
-- Events/entries UI editing (Stage 3) — imported events/entries are stored and viewable in preview
+- Events/records/entries import (Stage 3) and programmes/results/record-history import (Stage 4)
+- Events/entries UI editing (Stage 3)
 
 ## UI / User flows
 
@@ -27,21 +28,21 @@ Manage students and team members with an Excel-like roster, support CSV/XLSX imp
 - Toolbar: Add student, Delete selected (confirm), Import, Export, Undo, Redo, Search, filters (class level, class, house, grade, sex)
 - Inline editing with live validation:
   - Class + class no. + name required; sex `M`/`F`; house must exist; grade optional; DOB date; web allow boolean
-  - Duplicate student identifier rule defined below
+  - `student_no` is trimmed and unique case-insensitively (duplicate identifiers rejected with a field error; import update mode matches case-insensitively)
 - Grid supports keyboard navigation and keeps unsaved state; Save commits one request (upsert/delete diff), with whole-request validation.
 - Team Members tab: pick team, assign/unassign students, search/filter, flags (member active), export.
 
 ### Import / Export tab
 - **Import students (CSV/XLSX)**: choose file → map columns → preview first rows + validation errors → import all-or-nothing.
 - **Export students/teams**: choose CSV or XLSX; download/save path dialog.
-- **Import previous year (CAPS)**: choose ZIP/folder → detect sportday/swimgala → preview counts (houses, lanes, events, records, students, entries, programmes, results) → choose settings-only or settings + optional archive → import into empty project or merge with explicit conflict choices → summary report.
+- **Import previous year (CAPS)**: choose ZIP/folder → detect sportday/swimgala → preview available Stage 2 tables (houses, lanes, teams, students, settings) → choose empty-project import or merge with explicit conflict choices → summary report. Later stages add event/entry/programme/result previews to the same wizard.
 
 ## Data model (migration v3)
 
 ```sql
 CREATE TABLE students (
   id INTEGER PRIMARY KEY,
-  student_no TEXT NOT NULL,                -- legacy IDNO / student identifier; unique per project
+  student_no TEXT NOT NULL COLLATE NOCASE, -- trimmed legacy IDNO / student identifier; unique per project
   name_en TEXT NOT NULL,
   name_zh TEXT,
   class_level TEXT NOT NULL,               -- e.g. S1
@@ -92,14 +93,16 @@ CREATE TABLE legacy_import_runs (
 ) STRICT;
 ```
 
-Legacy tables to import automatically:
+Legacy tables to import automatically in Stage 2:
 - `SYSHOUSE.DBF` → houses
 - `SYSLANE.DBF` → lanes
-- `SYSCODES.DBF` → events + records/standards (schema lands in Stage 3; Stage 2 stores raw staging or imports settings into staging tables? Plan: Stage 2 defines event schema in migration v3 as part of import? To avoid dependency, Stage 2 migration may create event/record/entry tables needed for full import; Stage 3 builds UI/services. Or Stage 2 import only houses/lanes/teams/students; settings import of events occurs in Stage 3 when event tables exist. Better: Stage 2 scope: previous-year import of houses/lanes/teams/students; events/records import executes in Stage 3 using the same import framework. Document split clearly.)
 - `TEAMS.DBF`, `TEAMLIST.DBF`, `teamstudlist.DBF` → teams + members
 - `STUDENT.DBF` → students
 - `SYSTEM.MEM` known scalar variables (school name/title, dates, scores) parsed best-effort with preview; values not parsed are reported as warnings and remain manually editable.
-- Stage 3 import adds SYSCODES, ENTRY, PRGM*/SCORETBL/OLDRECORD etc.
+
+Later import stages:
+- Stage 3: `SYSCODES.DBF` → events + records/standards; `ENTRY.DBF` → entries; `OLDRECORD.DBF`/`newrec.DBF` record history
+- Stage 4: `PRGMHEAT.DBF`/`PRGMFNL.DBF`/`PRGMSEMI.DBF` → programme; `SCORETBL.DBF`/`STUD_EVENT_RESULTS.DBF` → results; `SAVEREC.DBF`/record candidates → record history
 
 ## Import formats
 
@@ -113,13 +116,13 @@ Accepted aliases (case/spacing-insensitive):
 
 ### Legacy CAPS DBF parsing
 - Pure TypeScript DBF reader (header/fields/records) with encoding detection (CP950/Big5 for Chinese + CP1252/UTF-8 fallback) using `iconv-lite`.
-- Known table/column validation; unknown/missing required tables produce warnings for optional archive and errors for settings-only required tables.
+- Known table/column validation; tables supported by later stages are reported as skipped/available-later; missing required Stage 2 tables produce errors.
 - ZIP: detect root folder; reject path traversal; size limits.
 - Import runs in a transaction; inserts audit request `kind = 'import'`, records summary and legacy map entries.
 - Importing into a non-empty project: explicit mode `merge` (skip/update existing by code/student_no, report conflicts) or blocked until user chooses; default requires empty setup for settings to avoid surprises.
 
 ## Validation rules
-- `student_no`: required, unique, max 40 chars; trimmed.
+- `student_no`: required, max 40 chars, trimmed, case-insensitively unique (`COLLATE NOCASE`).
 - `name_en`: required; `name_zh` optional.
 - `class_level`, `class_name`: required; `class_no` positive integer.
 - `sex`: `M` or `F`; `house_id` must reference active house.
@@ -140,7 +143,7 @@ Accepted aliases (case/spacing-insensitive):
 6. CSV/XLSX import: aliases, validation errors, update-existing mode, all-or-nothing transaction.
 7. Export CSV/XLSX round-trips expected columns and Unicode (English + Traditional Chinese).
 8. Legacy DBF reader: parse sample `SYSHOUSE`, `SYSLANE`, `TEAMS`, `STUDENT` fixtures (small committed fixtures, not user zip) with Big5 names.
-9. CAPS settings import (houses/lanes/teams/students) into a fresh project; counts and mappings correct; audit recorded.
+9. CAPS Stage 2 import (houses/lanes/teams/students) into a fresh project; counts and mappings correct; audit recorded; event/entry/result tables not touched until Stage 3/4 importers exist.
 10. Import merge mode skips/updates by key and reports conflicts; invalid ZIP/path traversal rejected.
 11. Failed import leaves project unchanged (transaction rollback).
 

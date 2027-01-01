@@ -39,14 +39,15 @@ For target table changes in reverse application order:
 
 ### Logging
 - Rollback inserts new `audit_requests` row (`kind = 'rollback'`, action e.g. `rollback:<originalRequestId>:<table>`, actor host/admin, summary includes original request + table + forced flag + conflicts count).
-- New `audit_table_changes` rows record the inverse operations with before/after and `rollback_of_change_id` reference (add column in migration v8 if needed).
+- New `audit_table_changes` rows record the inverse operations with before/after and `rollback_of_change_id` pointing to the original change they invert.
 - Original `audit_table_changes` for that table get `rolled_back_at` and `rollback_request_id`.
-- Other tables' audit change rows from original request are unchanged; original request status becomes `partially_rolled_back` if some tables rolled back, `rolled_back` if all tables rolled back (or track via per-change flags; status derived).
-- Rollback of a rollback is allowed (recorded as another rollback request); ensure it behaves consistently (likely targets the inverse changes table) — document/test.
+- Other tables' audit change rows from original request are unchanged.
+- `audit_requests.status` is kept consistent from its change rows: `applied`, `partially_rolled_back`, or `rolled_back` (computed/updated in the same transaction).
+- Rollback of a rollback is supported: the rollback request's own `audit_table_changes` rows are normal inverse changes; rolling them back applies their inverse (re-applying the original change), updates the original changes' `rolled_back_at`/status consistently, and creates another rollback audit request. Tests cover this explicitly.
 
 ### Schema changes (migration v8)
-- Add `audit_table_changes.rollback_of_change_id INTEGER REFERENCES audit_table_changes(id)` if not already present.
-- Add indexes for audit list filtering: `audit_requests(created_at)`, `audit_requests(actor_type)`, `audit_changes(table_name)`.
+- Add `audit_table_changes.rollback_of_change_id INTEGER REFERENCES audit_table_changes(id)` (required, not optional).
+- Add indexes for audit list filtering: `audit_requests(created_at)`, `audit_requests(actor_type)`, `audit_table_changes(table_name)`.
 - No data reset; audit history preserved.
 
 ### UI
@@ -59,7 +60,7 @@ For target table changes in reverse application order:
 ## Security & hardening checklist
 - Electron: keep `contextIsolation`, `nodeIntegration:false`, `sandbox` where feasible; CSP strict; no remote content loaded except localhost host URL in client mode with allowlist validation.
 - IPC: validate all renderer inputs in main (schemas/server-side validation); never expose raw SQL/FS.
-- Web server: bind configurable address; default LAN; CORS/CSRF strategy for local host (same-origin browser app + token header; WebSocket origin check); request size limits; rate limiting auth; safe JSON parsing; helmet-like headers manually or small deps.
+- Web server: bind configurable address; HTTPS/WSS with self-signed certificate + fingerprint pinning (Stage 6); CORS/CSRF strategy for local host (same-origin browser app + token header; WebSocket origin check); tokens never in URLs; request size limits; rate limiting auth; safe JSON parsing; helmet-like headers manually or small deps; viewer-safe redaction enforced on every read endpoint.
 - Import/restore: zip path traversal checks, file size limits, decompression bomb limits, encoding fallback; transaction boundaries; temp files cleaned.
 - Passwords: scrypt params documented, constant-time compare, no password/hash logging; token randomness and expiry; revoke sessions on password change.
 - Redact secrets in audit; sanitize report HTML (escape user data).
@@ -78,6 +79,9 @@ For target table changes in reverse application order:
 - Release docs: install instructions per OS, uninstall/data location, code-signing caveats.
 
 ## Test plan (locked before implementation)
+### Migration v7 → v8
+1. Migration adds required `rollback_of_change_id` column and indexes; existing audit rows preserved.
+
 ### Rollback engine unit/integration
 1. Insert rollback: delete inserted row; audit rollback entry created; original marked rolled back for that table.
 2. Update rollback: restore before values; audit correct; other tables in same request untouched.

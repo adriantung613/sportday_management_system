@@ -35,7 +35,7 @@ Detailed per-stage specifications (scope, UI flows, schemas, contracts, validati
 - Student roster grid with validation, search/filter
 - Team/official member management
 - CSV/XLSX import/export
-- Previous-year CAPS import (settings, optional full archive)
+- Previous-year CAPS import (houses/lanes/teams/students/settings; later stages add events, entries, programmes and results)
 
 ### Stage 3 — Events, records & entries
 - Event catalogue with scoring flags and records/standards

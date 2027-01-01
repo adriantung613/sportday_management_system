@@ -7,6 +7,7 @@ Provide printable/exportable outputs, backup/restore, English + Traditional Chin
 ## Scope
 
 ### In scope
+- Report content settings (header/footer/logo stored in `report_settings`)
 - Report/print system:
   - Entry forms by individual class, by level, by house, all classes, all houses
   - Lane distribution / event record sheets
@@ -19,7 +20,7 @@ Provide printable/exportable outputs, backup/restore, English + Traditional Chin
 - ZIP backup and restore of `.sportday` project (with validation and safety backup)
 - English + Traditional Chinese localisation across UI and reports
 - General UX polish: search, keyboard navigation, undo/redo limits, empty/loading states, responsive layout, theme consistency
-- Migration v6 only if report settings/preferences need persistence
+- Migration v6: persist report content customisation in a project-level `report_settings` table
 
 ### Out of scope
 - LAN server (Stage 6), rollback UI/admin log (Stage 7), installers (Stage 7)
@@ -40,8 +41,21 @@ Provide printable/exportable outputs, backup/restore, English + Traditional Chin
   - Local automatic backups: on migration and before restore, keep `.pre-*` backups.
 
 ### Settings / language
-- Language selector in app shell: English / 繁體中文; persisted in local app settings (not project DB? choose app-level localStorage/settings file; also report language follows current UI language).
+- Language selector in app shell: English / 繁體中文; persisted as an app-level user setting (userData/localStorage), not in the project DB. Reports use the current UI language.
 - Number/date formatting localized.
+
+### Migration v6 schema
+
+```sql
+CREATE TABLE report_settings (
+  id INTEGER PRIMARY KEY CHECK (id = 1),
+  header_text TEXT NOT NULL DEFAULT '',
+  footer_text TEXT NOT NULL DEFAULT '',
+  show_logo INTEGER NOT NULL DEFAULT 0 CHECK (show_logo IN (0,1)),
+  logo_path TEXT,
+  updated_at TEXT NOT NULL
+) STRICT;
+```
 
 ## Report data builders (pure functions)
 
@@ -87,7 +101,7 @@ sportday-backup-YYYYMMDD-HHMMSS.zip
 3. XLSX export files open/validate via exceljs; sheets/headers/rows correct; Chinese text preserved.
 4. Backup ZIP structure/manifest; restore round-trip into new location; invalid/tampered ZIP rejected; failed restore leaves current intact; safety backup created.
 5. Localisation key parity test (en vs zh-Hant); all report labels translated; locale switch updates UI strings.
-6. Migration v5 → v6 if applicable.
+6. Migration v5 → v6 creates `report_settings`; report customisation persists.
 7. Audit records for backup/restore/system actions.
 
 ## Acceptance criteria

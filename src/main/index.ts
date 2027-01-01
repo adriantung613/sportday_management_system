@@ -1,7 +1,7 @@
 import { app, BrowserWindow, dialog, ipcMain } from 'electron'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { createProjectDatabase, openProjectDatabase } from './project-db'
+import { createProjectAction, openProjectAction } from './project-actions'
 import type { ProjectActionResult } from '../shared/project'
 
 const moduleDir = dirname(fileURLToPath(import.meta.url))
@@ -16,15 +16,22 @@ function createWindow(): void {
     title: 'Sportday Management System',
     backgroundColor: '#1e1e1e',
     webPreferences: {
-      preload: join(moduleDir, '../preload/index.mjs'),
+      preload: join(moduleDir, '../preload/index.cjs'),
       contextIsolation: true,
       nodeIntegration: false,
-      sandbox: false,
+      sandbox: true,
     },
   })
 
   mainWindow.once('ready-to-show', () => {
     mainWindow.show()
+  })
+
+  mainWindow.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
+  mainWindow.webContents.on('will-navigate', (event, url) => {
+    if (url !== mainWindow.webContents.getURL()) {
+      event.preventDefault()
+    }
   })
 
   const rendererUrl = process.env['ELECTRON_RENDERER_URL']
@@ -35,53 +42,37 @@ function createWindow(): void {
   }
 }
 
-function errorMessage(error: unknown): string {
-  return error instanceof Error ? error.message : String(error)
+function actionDeps() {
+  return {
+    showSaveDialog: (options: Parameters<typeof dialog.showSaveDialog>[0]) =>
+      dialog.showSaveDialog(options),
+    showOpenDialog: (options: Parameters<typeof dialog.showOpenDialog>[0]) =>
+      dialog.showOpenDialog(options),
+    confirmOverwrite: async (filePath: string): Promise<boolean> => {
+      const result = await dialog.showMessageBox({
+        type: 'warning',
+        buttons: ['Cancel', 'Replace'],
+        defaultId: 0,
+        cancelId: 0,
+        title: 'Replace project file?',
+        message: 'A file already exists at this path.',
+        detail: `Replace "${filePath}"? Existing project data in this file will be lost.`,
+      })
+      return result.response === 1
+    },
+  }
 }
 
-ipcMain.handle('project:create', async (_event, projectName: string): Promise<ProjectActionResult> => {
-  const result = await dialog.showSaveDialog({
-    title: 'Create Sportday Project',
-    defaultPath: 'sportday.sportday',
-    filters: [
-      { name: 'Sportday Project', extensions: ['sportday'] },
-      { name: 'SQLite Database', extensions: ['db', 'sqlite', 'sqlite3'] },
-      { name: 'All Files', extensions: ['*'] },
-    ],
-  })
-  if (result.canceled || !result.filePath) {
-    return { status: 'canceled' }
-  }
-  try {
-    const project = createProjectDatabase(
-      result.filePath,
-      typeof projectName === 'string' && projectName.trim() ? projectName : 'Untitled Project',
-    )
-    return { status: 'ok', project }
-  } catch (error) {
-    return { status: 'error', error: errorMessage(error) }
-  }
-})
+ipcMain.handle(
+  'project:create',
+  async (_event, projectName: unknown): Promise<ProjectActionResult> =>
+    createProjectAction(projectName, actionDeps()),
+)
 
-ipcMain.handle('project:open', async (): Promise<ProjectActionResult> => {
-  const result = await dialog.showOpenDialog({
-    title: 'Open Sportday Project',
-    properties: ['openFile'],
-    filters: [
-      { name: 'Sportday Project', extensions: ['sportday', 'db', 'sqlite', 'sqlite3'] },
-      { name: 'All Files', extensions: ['*'] },
-    ],
-  })
-  if (result.canceled || result.filePaths.length === 0) {
-    return { status: 'canceled' }
-  }
-  try {
-    const project = openProjectDatabase(result.filePaths[0])
-    return { status: 'ok', project }
-  } catch (error) {
-    return { status: 'error', error: errorMessage(error) }
-  }
-})
+ipcMain.handle(
+  'project:open',
+  async (): Promise<ProjectActionResult> => openProjectAction(actionDeps()),
+)
 
 app.whenReady().then(() => {
   createWindow()

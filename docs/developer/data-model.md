@@ -24,7 +24,9 @@ CREATE TABLE app_metadata (
 | `project_name` | Display name of the project |
 | `created_at` | ISO-8601 creation timestamp |
 
-`PRAGMA user_version` also stores the schema version (currently `1`). Opening a file verifies `app_id` and schema version; anything else is rejected as `invalid_file`.
+`PRAGMA user_version` also stores the schema version (currently `1`). Opening a file verifies `app_id`, that `user_version` matches the latest `schema_migrations` version, and that it is not newer than supported; anything else is rejected as `invalid_file`. Every opened connection enables `PRAGMA foreign_keys = ON`. Project creation uses a temporary file + atomic rename and cleans up sidecars on failure; existing files are only replaced when the user explicitly confirms overwrite.
+
+Fixed migration numbering for later stages is defined in [plans/README.md](plans/README.md#fixed-migration-numbering).
 
 ## Planned schema areas (Stages 1+)
 

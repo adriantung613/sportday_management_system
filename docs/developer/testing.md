@@ -10,7 +10,7 @@ npm run build      # Production build
 npm run check      # all of the above in order
 ```
 
-`npm run check` is the required gate before any commit.
+`npm run check` is the required gate before any commit and runs, in order: `typecheck` → `lint` → `test` → `build`.
 
 ## Layout
 

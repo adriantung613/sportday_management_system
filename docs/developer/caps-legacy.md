@@ -28,7 +28,12 @@ The sample contains 75 DBFs under `CAPS/SPORTSDAY/`. Key tables for import:
 | `SCORETBL.DBF`, `STUD_EVENT_RESULTS.DBF` | Results/scores | results/scores |
 | `OLDRECORD.DBF`, `SAVEREC.DBF`, `newrec.DBF` | Records | record history |
 
-Import should validate known structures rather than relying on raw binary `.MEM` where avoidable. Planned in Stage 2: import previous-year settings and optional full archive (students/entries/results) from a CAPS folder/ZIP.
+Import should validate known structures rather than relying on raw binary `.MEM` where avoidable. Import is split by stage:
+- **Stage 2**: houses, lanes, teams/team members, students, parseable school settings (`SYSTEM.MEM` best-effort)
+- **Stage 3**: events, records/standards, entries (`SYSCODES`, `ENTRY`, `OLDRECORD`/`newrec`)
+- **Stage 4**: programmes, results, record history (`PRGM*`, `SCORETBL`/`STUD_EVENT_RESULTS`, `SAVEREC`)
+
+The shared wizard accepts the CAPS folder/ZIP and previews only the tables supported by the current stage.
 
 ## Reference screenshots
 

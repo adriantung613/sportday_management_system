@@ -33,6 +33,8 @@ Security defaults:
 
 - `contextIsolation: true`
 - `nodeIntegration: false`
+- `sandbox: true` with a bundled CommonJS preload (`out/preload/index.cjs`)
+- Navigation blocked via `will-navigate`; new windows denied via `setWindowOpenHandler`
 - Content Security Policy in `src/renderer/index.html`
 
 ### Linux development sandbox
@@ -53,14 +55,18 @@ On Linux, Chromium refuses to start if `node_modules/electron/dist/chrome-sandbo
 
 `src/main/project-db.ts` uses Node's built-in `node:sqlite` (`DatabaseSync`), which is present in Electron 45's bundled Node 24 and in the Node 22 test runtime.
 
-- `createProjectDatabase(filePath, projectName)`
-  - rejects blank names and existing paths
+- `createProjectDatabase(filePath, projectName, options?)`
+  - rejects blank names and existing paths unless `options.overwrite === true`
+  - builds the database atomically in a temporary file in the same directory inside a transaction, checkpoints/closes, removes stale sidecars, then renames into place; cleans up temp database and sidecars on failure
   - creates `schema_migrations` and `app_metadata` tables (STRICT)
   - writes `app_id`, `project_name`, `created_at`, schema version
   - enables WAL mode and foreign keys
 - `openProjectDatabase(filePath)`
   - rejects missing files and non-Sportday databases
-  - checks `app_id` and schema version
+  - opens a connection with `PRAGMA foreign_keys = ON`
+  - checks `app_id`, schema migrations version, and `PRAGMA user_version` match; rejects unsupported versions
+- `openProjectDatabaseConnection(filePath)` (internal export used by open flow and tests)
+  - returns a configured `DatabaseSync` connection with foreign keys enabled
 
 Error codes are exposed via `ProjectDatabaseError.code`:
 `file_already_exists`, `file_not_found`, `invalid_file`, `invalid_project_name`, `database_error`.
@@ -69,8 +75,10 @@ Error codes are exposed via `ProjectDatabaseError.code`:
 
 | Channel | Direction | Purpose |
 |---|---|---|
-| `project:create` | renderer → main | Show save dialog, create database, return metadata |
+| `project:create` | renderer → main | Show save dialog, confirm overwrite if needed, create database, return metadata |
 | `project:open` | renderer → main | Show open dialog, validate and return metadata |
+
+Project action helpers in `src/main/project-actions.ts` wrap dialogs and database calls so they can be unit-tested without Electron. Blank project names are passed through and rejected by the service (never silently replaced). Existing files are overwritten only after an explicit confirmation and `overwrite: true`. Renderer catches rejected IPC calls and displays an error message.
 
 ## Planned architecture (Stages 1–7)
 

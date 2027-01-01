@@ -25,7 +25,7 @@ Run the competition: build heats/finals programmes, assign lanes, enter results,
 - Tabs: **Heats Day** | **Semi-finals** (optional) | **Finals Day**
 - Table columns: event num, time, event code/name, is final, total heats (auto/manual), per-item toggles (participation bonus, standard bonus, record bonus), bonus multiplier, participant count; add/remove/reorder items; edit time/event.
 - "Auto calculate heats" helper based on lane count / max per heat; editable.
-- Single-day mode allows finals day to include both heats and finals entries (legacy note).
+- Single-day mode: `phase` (`heats`/`semifinal`/`finals`) is independent of calendar date, so both phases may share the same date. An event can have a heats programme item and a finals programme item on the same day; both are handled normally. Finals bonus rules depend on the item's phase/`is_final`, never on date comparison.
 
 ### Lane assignment
 - Per event/heat view: auto assign lanes using lane priority and seeding rules (seed order by entry order/student no; option random/ranked); manual move/swap lanes; clear; validate duplicate lanes/lane range.
@@ -49,18 +49,25 @@ Parameters from Stage 1 `scoring_defaults`, `ranking_scores`, per-event flags, a
 
 For each result row:
 
+Parameters:
+- `currentRecord = event_records WHERE event_id = ? AND is_current = 1` (its `mark` and `standard`; if no current record row exists, standard/record bonuses cannot trigger).
+- Finals bonus set chosen by the programme item's phase/`is_final` (`phase === 'finals' || is_final === 1`), never by calendar date.
+- `bonusMultiplier = programme.bonus_multiplier` (default 1).
+
 1. **Absent** → `score = absent_penalty` (default -1); no participation/position bonuses.
 2. **DQ** → `score = dq_score` (default 0); no position bonus; record/standard bonuses not awarded.
 3. **Participated and ranked**:
-   - `base = ranking_scores[place]` if place within table else `participation_score` (verify legacy behavior for unplaced participants; plan: unplaced participant gets `participation_score`, verified against sample).
-   - `participation_bonus = programme.partBonus ? scoring_defaults.participation_bonus : 0`
-   - `standard_bonus = programme.stdBonus && meetsStandard(mark, event.standard) ? (day==='finals' ? standard_score_finals : standard_score_heats) : 0`
-   - `record_bonus = programme.recBonus && breaksRecord(mark, currentRecord) ? (day==='finals' ? record_bonus_finals : record_bonus_heats) : 0`
-   - `record_even_bonus = programme.recBonus && equalsRecord(mark, currentRecord) ? (day==='finals' ? record_even_finals : record_even_heats) : 0`
+   - `base = ranking_scores[place]` if place within table; otherwise `base = participation_score` (verified against sample before locking tests).
+   - `participation_bonus = programme.participation_bonus_enabled ? scoring_defaults.participation_bonus : 0`
+   - `standard_bonus = programme.standard_bonus_enabled && currentRecord?.standard && meetsStandard(mark, currentRecord.standard) ? (finalsSet ? standard_score_finals : standard_score_heats) : 0`
+   - `record_bonus = programme.record_bonus_enabled && currentRecord && breaksRecord(mark, currentRecord.mark) ? (finalsSet ? record_bonus_finals : record_bonus_heats) : 0`
+   - `record_even_bonus = programme.record_bonus_enabled && currentRecord && equalsRecord(mark, currentRecord.mark) ? (finalsSet ? record_even_finals : record_even_heats) : 0`
+     - Rules: a mark strictly better than the current record receives `record_bonus` only (not record-even); a mark exactly equal to the current record receives `record_even_bonus` only. Verify against `SCORETBL.DBF` sample before locking tests.
+   - `bonusTotal = (participation_bonus + standard_bonus + record_bonus + record_even_bonus) * bonusMultiplier`
    - `relay_multiplier = event.relay_multiplier > 0 ? event.relay_multiplier : 1`
-   - `final_multiplier = (isFinal && event.final_double_points) ? 2 : 1`
-   - `total = (base + participation_bonus + standard_bonus + record_bonus + record_even_bonus) * relay_multiplier * final_multiplier`
-   - Store each component in `results` (`base_score`, `participation_bonus`, `standard_bonus`, `record_bonus`, `record_even_bonus`, `total_score`) for audit/explanation.
+   - `final_multiplier = (programme.is_final === 1 && event.final_double_points) ? 2 : 1`
+   - `total = (base + bonusTotal) * relay_multiplier * final_multiplier`
+   - Store each component in `results` (`base_score`, `participation_bonus`, `standard_bonus`, `record_bonus`, `record_even_bonus`, `bonus_multiplier`, `total_score`) for audit/explanation.
 4. **Allocation**:
    - if `event.class_score`: add total to student's class standings
    - if `event.house_score`: add total to student's house standings
@@ -71,14 +78,14 @@ Mark parsing/comparison:
 - Support time formats `mm:ss.ss`, `ss.ss`, `h:mm:ss.ss`, distance `m`/`cm`, height; parse to canonical numeric with direction (lower is better for track/time, higher is better for field/distance/height). Store `mark_value REAL` + `mark_text TEXT`; parser tested.
 - Legacy record strings like `0'18.11''` normalized for comparison; display original text.
 
-Tie/place handling and "record even" exact semantics: verify against sample `SCORETBL.DBF` in Stage 4 docs/tests before locking tests; if sample differs, document and align.
+Tie/place handling: competition ranking allows tied places (e.g. `1,1,3`); duplicate places produce a warning, not a validation error. Verify legacy behavior against sample before locking Stage 4 tests; if sample differs, update this doc before locking.
 
 ## Data model (migration v5)
 
 ```sql
 CREATE TABLE programme_items (
   id INTEGER PRIMARY KEY,
-  day TEXT NOT NULL CHECK (day IN ('heats','semifinal','finals')),
+  phase TEXT NOT NULL CHECK (phase IN ('heats','semifinal','finals')),
   event_id INTEGER NOT NULL REFERENCES events(id) ON DELETE CASCADE,
   event_num INTEGER NOT NULL,
   start_time TEXT,
@@ -89,7 +96,7 @@ CREATE TABLE programme_items (
   record_bonus_enabled INTEGER NOT NULL DEFAULT 0 CHECK (record_bonus_enabled IN (0,1)),
   bonus_multiplier REAL NOT NULL DEFAULT 1,
   heat_count INTEGER NOT NULL DEFAULT 1 CHECK (heat_count >= 1),
-  UNIQUE (day, event_id)
+  UNIQUE (phase, event_id)
 ) STRICT;
 
 CREATE TABLE heats (
@@ -124,6 +131,7 @@ CREATE TABLE results (
   standard_bonus REAL NOT NULL DEFAULT 0,
   record_bonus REAL NOT NULL DEFAULT 0,
   record_even_bonus REAL NOT NULL DEFAULT 0,
+  bonus_multiplier REAL NOT NULL DEFAULT 1,
   total_score REAL NOT NULL DEFAULT 0,
   class_score INTEGER NOT NULL DEFAULT 0 CHECK (class_score IN (0,1)),
   house_score INTEGER NOT NULL DEFAULT 0 CHECK (house_score IN (0,1)),
@@ -131,31 +139,20 @@ CREATE TABLE results (
   updated_at TEXT NOT NULL,
   UNIQUE (programme_item_id, student_id)
 ) STRICT;
-
-CREATE TABLE standings_cache (
-  id INTEGER PRIMARY KEY,
-  scope TEXT NOT NULL,            -- house | class | grade_sex | overall | self
-  entity_key TEXT NOT NULL,
-  event_id INTEGER,
-  total REAL NOT NULL DEFAULT 0,
-  breakdown_json TEXT,
-  updated_at TEXT NOT NULL,
-  UNIQUE (scope, entity_key, event_id)
-) STRICT;
 ```
 
-Standings may be computed on demand or cached in `standings_cache`; if cached, rebuild within the same transaction on result/scoring changes. Simpler: compute views on query first; add cache only if needed. Plan: compute on demand with SQL/JS aggregation; tests verify determinism.
+Standings are computed on demand from results/rules (SQL/JS aggregation); no `standings_cache` table is created. If caching is added later, it will be a separate documented optimisation with non-null keys/partial indexes and tests.
 
 ## Service / IPC contracts
-- `programme:get(day)`, `programme:save(day, items)` (atomic replace/update), `programme:autoHeats(eventId, rules)`
+- `programme:get(phase)`, `programme:save(phase, items)` (atomic replace/update), `programme:autoHeats(eventId, rules)`
 - `lanes:get(heatId)`, `lanes:autoAssign(heatId, options)`, `lanes:save(heatId, assignments)`, `lanes:importFinalists(heatsEventId, options)`
-- `results:get(programmeItemId, heatId?)`, `results:save(programmeItemId, heatId, rows)` (bulk atomic, recompute scores)
+- `results:get(programmeItemId, heatId?)`, `results:save(programmeItemId, heatId, rows)` (bulk atomic, recompute scores using phase/is_final bonus sets and bonus multiplier)
 - `records:detectCandidates(eventId)`, `records:promote(candidateResultId)`
 - `standings:get(scope, filters)`
 - All writes use `withWriteRequest`; scoring recompute emitted as part of same request changes.
 
 ## Validation rules
-- Programme event unique per day; event_num/sort_order consistent; time `HH:MM` optional.
+- Programme event unique per `(phase, event_id)`; event_num/sort_order consistent; time `HH:MM` optional. Same event may have separate heats and finals items on the same calendar date.
 - Lane number within lane table range; no duplicate lane in same heat; student participates once per event/day heat.
 - Results place positive; absent/DQ semantics: absent/DQ optional mark cleared/excluded; place forbidden with absent/DQ.
 - Record candidate: mark better than current record; promotion updates `event_records` current flag and history atomically.
@@ -167,10 +164,10 @@ Standings may be computed on demand or cached in `standings_cache`; if cached, r
 
 ## Test plan (locked before implementation)
 1. Migration v4 → v5.
-2. Scoring engine table-driven unit tests: absent, DQ, participation, places, standard bonus, record bonus, record-even bonus, relay multiplier, final double points, class/house/self flags, decimal rounding.
+2. Scoring engine table-driven unit tests: absent, DQ, participation, places, standard bonus (using current `event_records.standard`), record bonus, record-even bonus, bonus multiplier, relay multiplier, final double points, class/house/self flags, decimal rounding.
 3. Legacy parity fixtures: compare scoring calculations against selected rows from `SCORETBL.DBF` sample (verified expectations documented).
 4. Mark parser/comparison tests (time/distance/height + legacy quote format).
-5. Programme CRUD/order/time/toggles; unique event/day; auto heat count.
+5. Programme CRUD/order/time/toggles; unique event per phase; auto heat count; single-day heats + finals on same date use correct bonus sets; ties allowed/warned.
 6. Lane auto-assignment respects priorities; manual save validates uniqueness/range; finalist import rules.
 7. Result bulk save atomic; validation errors roll back; recomputation matches engine.
 8. Standings aggregation tests by house/class/grade/sex/overall; tie/order.

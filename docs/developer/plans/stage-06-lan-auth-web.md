@@ -14,7 +14,9 @@ Share a project over the school intranet: host runs an embedded server; desktop 
 - Real-time updates via WebSocket (revision/change notifications; clients refresh queries)
 - Conflict detection + whole-request rollback on any conflict
 - Web-entry flags enforced server-side (student `web_allow`, event `allow_web_entry`, team `allow_web_login`)
-- Migration v7 (sessions/audit actor metadata if needed; project revision already exists)
+- Viewer-safe data projection (sensitive student fields redacted for view-only clients)
+- HTTPS/WSS transport with host-generated self-signed certificate + fingerprint display/pinning
+- Migration v7: add `audit_requests.actor_ip` and `actor_user_agent` columns
 
 ### Out of scope
 - Admin rollback UI and packaging (Stage 7)
@@ -36,16 +38,24 @@ Share a project over the school intranet: host runs an embedded server; desktop 
   - Password → same edit capabilities as desktop client; web entry respects allow flags.
   - Responsive layout; default dark/light applies.
 
+## Transport security (TLS)
+
+- Host serves HTTPS and WSS using a host-generated self-signed certificate (generated/stored in app data on first host start). Host UI displays the certificate fingerprint.
+- Desktop clients connect with `https://`/`wss://`; first connection shows fingerprint confirmation and pins it per host/project (stored locally). Browser clients accept the certificate once via the browser's normal warning/exception flow.
+- Password unlock and all API traffic occur only over HTTPS. Tokens are sent in `Authorization` headers; WebSocket authentication uses an initial auth message or `Sec-WebSocket-Protocol` negotiation — never a token in the query string.
+- No plaintext HTTP fallback by default.
+
 ## Auth contract
 
 - Edit password hash stored in `auth_settings` (scrypt + salt from Stage 1). Host UI sets/changes; never sent over network.
-- Viewer access requires no password (knowing host address grants read-only).
-- `POST /api/auth/unlock` with `{ password }` → on success returns `{ token, expiresAt }` (random 32-byte token stored in memory session store with role `editor`); failures rate-limited (e.g. 5 attempts / minute per IP, configurable constant).
+- Viewer access requires no password (knowing host address grants read-only, viewer-safe data only — see redaction below).
+- `POST /api/v1/auth/unlock` with `{ password }` over HTTPS → on success returns `{ token, expiresAt }` (random 32-byte token stored in memory session store with role `editor`); failures rate-limited (5 attempts / minute per IP, configurable constant).
 - Write requests require `Authorization: Bearer <token>` and role `editor` (host local writes have implicit editor role).
-- Token expiry/idle timeout (e.g. 12 hours or configurable) and server restart invalidates tokens.
+- Token expiry: 12 hours idle or server restart invalidates tokens.
 - Host-only operations (`auth:setEditPassword`, server control, rollback) are refused for remote clients with 403.
 - Viewer can only call read endpoints; all write endpoints check role server-side (never trust UI).
-- Edit password change invalidates existing editor tokens? Plan: yes, revoke editor sessions on password change (host currently connected session unaffected? host local implicit; remote tokens revoked) — document and test.
+- Changing the edit password immediately revokes all remote editor tokens; the host's local session remains valid. This behavior is documented and tested.
+- Viewer-safe projection: viewer responses exclude student `dob`, `hkid`, `student_no`, `web_allow`, and legacy IDs; only display name, class, grade, sex, house, entries, programme/results/standings are exposed. Full student records require editor/host role. The server enforces this projection on every read endpoint, not just the UI.
 
 ## API / IPC contracts
 
@@ -53,22 +63,23 @@ Share a project over the school intranet: host runs an embedded server; desktop 
 
 Read endpoints:
 - `GET /api/v1/health` → `{ appId, appVersion, protocolVersion, projectName, revision }` (no sensitive data)
-- `GET /api/v1/snapshot` → project data needed by current screen/role (settings, events, entries, programme, results, standings; viewer-safe data)
-- `GET /api/v1/...` resource endpoints (students, events, entries, programme, results, standings, reports data)
+- `GET /api/v1/snapshot` → project data needed by current screen/role (settings, events, entries, programme, results, standings; viewer-safe projection for viewers)
+- `GET /api/v1/...` resource endpoints (students, events, entries, programme, results, standings, reports data; viewer-safe projection enforced server-side)
 - Write endpoints: single generic envelope preferred:
   - `POST /api/v1/write` with `{ requestId, baseRevision, changes: [...] }` or resource-specific write endpoints using same envelope; define typed operations list per domain.
   - Result: `{ ok: true, revision, result? }` or `{ ok: false, code, message, fields?, conflicts? }` with HTTP 400/401/403/409.
 - `POST /api/v1/auth/unlock` → token.
-- WebSocket `/api/v1/ws?token=` (or auth message) broadcasts `{ type: 'revision', revision, requestId, tables: [...] }` and maybe targeted invalidations; clients refetch affected queries; host also broadcasts to itself if useful.
+- WebSocket `/api/v1/ws` authenticates via initial auth message or `Sec-WebSocket-Protocol` (never a token in the URL), then broadcasts `{ type: 'revision', revision, requestId, tables: [...] }`; clients refetch affected queries.
 
-### Conflict detection
-- Each write operation includes entity identifiers + `expectedUpdatedAt`/version from the client (row-level optimistic concurrency) plus envelope `baseRevision` (sanity).
-- Inside transaction, service validates:
-  - updates/deletes: target row exists and matches expected version/timestamp; if changed by someone else → conflict with details
-  - inserts: unique keys not already created by someone else → conflict
-  - domain cross-row constraints (e.g., entry limit) validated against current DB
-- Any conflict → `ROLLBACK`, return HTTP 409 `{ code:'conflict', conflicts:[{ table, rowKey, expected, actual }] }`; zero changes applied; no audit request committed.
-- If no conflict → apply all changes, increment revision, write audit, commit, broadcast revision.
+### Conflict detection (row_versions contract)
+- Stage 1 maintains `row_versions(table_name, row_key, version, updated_at)`. Every audit write wrapper updates versions for every inserted/updated/deleted row.
+- Each write change op includes `{ table, key, op, expectedVersion }`:
+  - update/delete: current row must exist and `row_versions.version === expectedVersion`; missing row or different version → conflict
+  - insert: row key must not already exist (and no conflicting unique/domain key); existence → conflict
+  - domain cross-row constraints (e.g., entry limit) validated against current DB state inside the transaction
+- `baseRevision` in the envelope is informational for client freshness/refresh only; it is **not** a global write lock, so concurrent edits to different rows succeed.
+- Any conflict on any change → `ROLLBACK`, return HTTP 409 `{ code:'conflict', conflicts:[{ table, rowKey, expected, actual }] }`; zero changes applied; no audit request committed; revision unchanged.
+- If no conflict → apply all changes, increment revision, update row_versions, write audit, commit, broadcast revision.
 - Client behavior: show conflict dialog listing conflicting rows; reload affected data; user re-applies; no automatic merge.
 
 ## Desktop integration architecture
@@ -77,26 +88,31 @@ Read endpoints:
 - Print/report generation remain local to each desktop client (data fetched via API); browser can download PDF/Excel from host endpoints or export via server (plan: report data + PDF generation host-side for browser; desktop can print locally from fetched data).
 - Project open on host while clients connected: host can close with warning; clients disconnect gracefully.
 
-## Migration v7
-- Add `audit_requests.actor_ip`, `actor_user_agent` optional columns (or already actor_label/session_id enough; keep schema minimal).
-- Add `server_sessions`? Sessions are in memory; no DB required. Audit includes actor type/web/client and session id.
-- Ensure `project_revision` exists (Stage 1).
+## Migration v7 schema
+
+```sql
+ALTER TABLE audit_requests ADD COLUMN actor_ip TEXT;
+ALTER TABLE audit_requests ADD COLUMN actor_user_agent TEXT;
+```
+
+Sessions remain in memory; audit includes actor type/web/client, session id, IP and user agent. `project_revision` and `row_versions` already exist from Stage 1.
 
 ## Test plan (locked before implementation)
-1. Service/host API integration tests on ephemeral localhost port with temporary project:
-   - health/version handshake; read endpoints as viewer without token
+1. Service/host API integration tests on ephemeral localhost port with HTTPS/WSS self-signed cert:
+   - health/version handshake; read endpoints as viewer without token; viewer-sensitive fields redacted (`dob`, `hkid`, `student_no`, `web_allow`, legacy IDs)
    - write endpoint without token → 401/403; with editor token → success
-   - unlock with correct/incorrect password; rate limiting; password change revokes remote tokens
+   - unlock with correct/incorrect password; rate limiting; password change revokes remote tokens; host session survives
    - role enforcement: viewer cannot write; remote cannot change password/server controls
-2. Conflict tests:
-   - two clients edit same student/result based on same version → second rejected 409, DB unchanged, no audit row for second
+   - token never appears in URL; WebSocket authenticates via auth message/subprotocol; fingerprint pinning stored/checked
+2. Conflict tests (using `row_versions`):
+   - two clients edit same row based on same version → second rejected 409, DB unchanged, revision unchanged, no audit row for second
    - whole-request multi-entity change where one conflicts → all rolled back
-   - non-conflicting concurrent edits to different rows succeed
+   - non-conflicting concurrent edits to different rows succeed (baseRevision not a global lock)
    - create/delete conflicts handled
 3. Web-entry flags: `allow_web_entry`, `web_allow`, team allow flags enforced server-side.
 4. WebSocket: revision broadcast on commit; reconnect/resync; no broadcast on failed request.
 5. Server lifecycle: start/stop, port in use error, bind settings, client disconnect.
-6. Migration v6 → v7.
+6. Migration v6 → v7 adds actor IP/user-agent columns.
 7. Browser/desktop session smoke/E2E (Playwright or Playwright Electron): connect, view, unlock, edit, conflict message.
 8. Audit actor/session metadata correct for host/client/web writes.
 

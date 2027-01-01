@@ -45,6 +45,11 @@ function App(): React.JSX.Element {
       } else if (result.status === 'error') {
         setMessage({ kind: 'error', text: result.error })
       }
+    } catch (error) {
+      setMessage({
+        kind: 'error',
+        text: error instanceof Error ? error.message : String(error),
+      })
     } finally {
       setBusy(false)
     }
@@ -60,6 +65,11 @@ function App(): React.JSX.Element {
       } else if (result.status === 'error') {
         setMessage({ kind: 'error', text: result.error })
       }
+    } catch (error) {
+      setMessage({
+        kind: 'error',
+        text: error instanceof Error ? error.message : String(error),
+      })
     } finally {
       setBusy(false)
     }

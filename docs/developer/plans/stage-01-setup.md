@@ -31,7 +31,7 @@ Turn the Stage 0 project file into a working project session with persistent sch
      - Competition title (required, default "Annual Sports Day")
      - School year (text, e.g. `2026-2027`)
      - Heats date (date input; optional for one-day meets)
-     - Finals date (date input; required; warn if before heats date)
+     - Finals date (date input; required; blocked with a field error if before heats date)
      - Save button; validation inline; unsaved-changes indicator
   2. **Scoring & Ranking**
      - Default scores:
@@ -74,6 +74,14 @@ New tables (all `STRICT` unless noted):
 CREATE TABLE project_revision (
   id INTEGER PRIMARY KEY CHECK (id = 1),
   revision INTEGER NOT NULL DEFAULT 0
+) STRICT;
+
+CREATE TABLE row_versions (
+  table_name TEXT NOT NULL,
+  row_key TEXT NOT NULL,
+  version INTEGER NOT NULL DEFAULT 1 CHECK (version >= 1),
+  updated_at TEXT NOT NULL,
+  PRIMARY KEY (table_name, row_key)
 ) STRICT;
 
 CREATE TABLE project_settings (
@@ -180,8 +188,9 @@ Seed values on migration/create:
 - `project_settings` row with defaults
 - `scoring_defaults` row with defaults
 - `ranking_scores` places 1–8 with points `9,7,6,5,4,3,2,1`
-- `lanes` positions 1–8 with priorities `4,5,6,7,8,1,2,3`? Default simple: position 1..8, priority 1..8, scores 9,7,6,5,4,3,2,1 (editable)
+- `lanes` positions 1–8 with priority 1..8 and scores `9,7,6,5,4,3,2,1` (editable; auto-assignment uses ascending priority order)
 - `project_revision` row with revision 0
+- `row_versions` empty until first write
 - `auth_settings` row with null password
 
 ## Service / IPC contracts
@@ -192,10 +201,11 @@ Main-process services:
   1. begin transaction
   2. run domain service function with the transaction
   3. collect before/after row changes (using repository helpers that snapshot rows)
-  4. increment `project_revision`
-  5. insert `audit_requests` + `audit_table_changes`
-  6. commit
-  7. on any error rollback and rethrow
+  4. update `row_versions` for every inserted/updated/deleted row (increment or set 1; delete removes/sets tombstone as defined in Stage 6)
+  5. increment `project_revision`
+  6. insert `audit_requests` + `audit_table_changes`
+  7. commit
+  8. on any error rollback and rethrow
 - Repositories for settings, scoring, houses, lanes, teams, auth, audit.
 
 IPC (preload API `window.sportday`):
@@ -213,14 +223,14 @@ All write results include `{ ok, revision, project?, error?, conflicts? }`.
 ## Validation rules
 
 - School name/competition title: trimmed non-empty strings; max lengths (200/200).
-- Dates: ISO `YYYY-MM-DD`; heats optional; finals required; if both present and finals < heats → validation warning/error (choose error per spec confirmation; plan: block with field error).
+- Dates: ISO `YYYY-MM-DD`; heats optional; finals required; if both present and finals < heats → blocked with a field error.
 - Numeric scores: finite numbers; limits e.g. -1000..10000; empty invalid.
 - Ranking places: contiguous starting at 1; at least 1 place; no gaps.
 - Lanes: at least 1; positions contiguous; priority unique; score numeric.
 - House code: 1–8 chars, trimmed uppercase? Preserve display but unique case-insensitive; name 1–60 chars.
 - Team code unique case-insensitive; name required.
 - Duplicate code conflicts return field-level errors, not raw SQLite errors.
-- Password: min 6 chars, max 128; stored with random 16-byte salt + scrypt; timing-safe compare.
+- Password: min 6 chars, max 128; stored with random 16-byte salt + scrypt; timing-safe compare. Changing the password revokes remote editor tokens (Stage 6); host local session remains valid.
 
 ## Audit / rollback implications
 
@@ -239,8 +249,8 @@ All write results include `{ ok, revision, project?, error?, conflicts? }`.
 6. Lanes save atomic: contiguous positions, unique priority; invalid set rejected with no partial writes.
 7. Teams CRUD and validation.
 8. Edit password: stored hashed/salted (not plaintext), verify function works, change replaces hash; audit redacts secret.
-9. Audit: every successful write adds one audit request and expected change rows; failed write adds none; revision increments only on success.
-10. Transaction rollback: failure mid-write leaves DB and revision unchanged.
+9. Audit: every successful write adds one audit request and expected change rows; failed write adds none; revision increments only on success; `row_versions` entries created/incremented correctly.
+10. Transaction rollback: failure mid-write leaves DB, revision and row_versions unchanged.
 11. IPC/service contract smoke tests (service-level; Electron E2E later).
 
 ### Acceptance criteria
